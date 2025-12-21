@@ -4,18 +4,23 @@ Browser manager with stealth mode and resource blocking for fast, undetected scr
 Features:
 - Stealth injection (bypasses bot detection)
 - Resource blocking (images/CSS/fonts - 3x faster loads)
+- Screenshot mode (loads all resources for visual analysis)
 - Fingerprint rotation (on detection, creates new context)
-- Async lifecycle management
 """
-import asyncio
 from typing import Optional
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page
 from .stealth import StealthManager, StealthConfig
 
 
 class BrowserManager:
-    def __init__(self, stealth_config: Optional[StealthConfig] = None, headless: bool = True):
+    def __init__(
+        self, 
+        stealth_config: Optional[StealthConfig] = None, 
+        headless: bool = True,
+        screenshot_mode: bool = False
+    ):
         self.headless = headless
+        self.screenshot_mode = screenshot_mode
         self.stealth = StealthManager(stealth_config or StealthConfig())
         self._playwright = None
         self._browser: Optional[Browser] = None
@@ -55,16 +60,21 @@ class BrowserManager:
         
         return self._context
         
-    async def new_page(self, allow_resources: bool = False) -> Page:
+    async def new_page(self, allow_resources: bool = None) -> Page:
         """
         Create new page with stealth scripts and optional resource blocking.
-        Set allow_resources=True for media-heavy sites.
+        
+        Args:
+            allow_resources: Override resource loading. If None, uses screenshot_mode setting.
+                           True = load all resources (CSS, images, fonts)
+                           False = block resources for speed
         """
         context = await self._get_context()
         page = await context.new_page()
         
-        if not allow_resources:
-            # Block unnecessary resources (images, fonts, CSS, media, analytics)
+        should_allow = allow_resources if allow_resources is not None else self.screenshot_mode
+        
+        if not should_allow:
             BLOCKED_RESOURCES = ["image", "font", "stylesheet", "media"]
             await page.route("**/*", lambda route: route.abort() 
                 if route.request.resource_type in BLOCKED_RESOURCES 
@@ -74,10 +84,7 @@ class BrowserManager:
         return page
         
     async def recreate_context(self) -> None:
-        """
-        Recreate context with new fingerprint.
-        Use when bot detection occurs.
-        """
+        """Recreate context with new fingerprint for bot detection bypass."""
         if self._context:
             try:
                 await self._context.close()
@@ -85,7 +92,6 @@ class BrowserManager:
                 pass
             self._context = None
         
-        # Rotate fingerprint for new context
         self.stealth.rotate_fingerprint()
     
     async def close(self) -> None:
