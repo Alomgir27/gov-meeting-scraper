@@ -131,8 +131,11 @@ COMPILED_PATTERNS = {
     'date_simple': re.compile(DATE_SIMPLE_PATTERN),
     'date_with_month': re.compile(DATE_WITH_MONTH_PATTERN, re.IGNORECASE),
     'date_validation': re.compile(DATE_VALIDATION_PATTERN),
+    'date_patterns': re.compile(DATE_PATTERN_COMBINED, re.IGNORECASE),  # Alias for date detection
     'month_full': re.compile(MONTH_PATTERN_FULL, re.IGNORECASE),
     'month_short': re.compile(MONTH_PATTERN_SHORT, re.IGNORECASE),
     'month_any': re.compile(MONTH_PATTERN_ANY, re.IGNORECASE),
     'content_area': re.compile(CONTENT_PATTERN, re.IGNORECASE),
+    'meeting_keywords': re.compile('|'.join(MEETING_KEYWORDS), re.IGNORECASE),  # For keyword detection
+    'meeting_container': re.compile('|'.join(MEETING_DIV_PATTERNS), re.IGNORECASE),  # For class matching
 }

@@ -52,7 +52,7 @@ class Step2ChunkStore:
         
         return chunks
 
-    def execute(self, url: str, html: str = None) -> Dict[str, Any]:
+    def execute(self, url: str, html: str = None, tree: Any = None) -> Dict[str, Any]:
         self.logger.info(f"Chunking and storing data for: {url}")
         
         try:

@@ -1,5 +1,5 @@
-from typing import List, Dict, Any, Optional
-from openai import OpenAI
+from typing import Dict, Any, Optional
+from ..llm_provider import get_llm_client
 import os
 from dotenv import load_dotenv
 
@@ -13,10 +13,7 @@ class RAGQuery:
     def __init__(self, qdrant_store: QdrantStore):
         self.embedder = Embedder()
         self.qdrant_store = qdrant_store
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise ValueError("OPENAI_API_KEY not found in environment")
-        self.client = OpenAI(api_key=api_key)
+        self.client = get_llm_client()  # ✅ Use unified LLM client
 
     def _generate_search_text(self, question: str) -> str:
         prompt = f"""Generate an optimized search query text for finding meeting information in a government website database.
@@ -31,8 +28,18 @@ Create a search query that combines:
 Return a single optimized search query string that would best match meeting-related content."""
 
         try:
+            provider = os.environ.get("LLM_PROVIDER", "anthropic").lower()
+            
+            # ✅ Use correct model for each provider
+            if provider == "openai":
+                model = "gpt-4o"
+            elif provider == "anthropic":
+                model = "claude-sonnet-4-20250514"
+            else:  # gemini
+                model = "gemini-2.0-flash-exp"
+
             response = self.client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=model,
                 messages=[
                     {"role": "system", "content": "You are a search query optimization expert. Generate optimized search queries for meeting data."},
                     {"role": "user", "content": prompt}
@@ -101,8 +108,18 @@ Question: {question}
 
 Answer based only on the context provided. If the answer is not in the context, say so."""
 
+        provider = os.environ.get("LLM_PROVIDER", "anthropic").lower()
+        
+        # ✅ Use correct model for each provider
+        if provider == "openai":
+            model = "gpt-4o"
+        elif provider == "anthropic":
+            model = "claude-sonnet-4-20250514"
+        else:  # gemini
+            model = "gemini-2.0-flash-exp"
+        
         response = self.client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=model,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant for web scraped content information."},
                 {"role": "user", "content": prompt}

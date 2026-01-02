@@ -11,6 +11,7 @@ python-dateutil>=2.8.2
 
 # AI and embeddings
 openai>=1.0.0
+anthropic>=0.40.0
 python-dotenv>=1.0.0
 numpy>=1.24.0
 
@@ -26,6 +27,9 @@ crawl4ai>=0.3.0
 
 # Vector database for RAG
 qdrant-client>=1.7.0
+
+# MongoDB for URL queue and results storage
+pymongo>=4.6.0
 
 # Optional: Elasticsearch for production
 # elasticsearch>=8.0.0

@@ -38,5 +38,4 @@ COPY . .
 ENV PYTHONPATH=/app
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
-CMD ["python", "agent/task_orchestrator.py"]
 

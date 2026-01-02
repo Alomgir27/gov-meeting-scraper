@@ -8,7 +8,9 @@ import sys
 import glob
 import time
 import ast
-from typing import List, Dict, Any
+from pathlib import Path
+from datetime import datetime
+from typing import List, Dict, Any, Optional
 
 
 class FileTools:
@@ -16,7 +18,7 @@ class FileTools:
     
     @staticmethod
     def get_tool_definitions() -> List[Dict[str, Any]]:
-        """Get all tool definitions for OpenAI function calling."""
+        """Get all tool definitions for Gemini function calling."""
         return [
             {
                 "type": "function",
@@ -80,6 +82,22 @@ class FileTools:
             {
                 "type": "function",
                 "function": {
+                    "name": "exec_python_code",
+                    "description": "Execute Python code directly (no file needed). Perfect for calling generated extractor functions with the HTML from browser_navigate. Pass HTML as a variable.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "code": {"type": "string", "description": "Python code to execute"},
+                            "html_content": {"type": "string", "description": "HTML content from browser_navigate to inject as 'html_content' variable"},
+                            "url": {"type": "string", "description": "URL to inject as 'url' variable"}
+                        },
+                        "required": ["code"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "check_compiler_error",
                     "description": "Check Python file for syntax errors and compilation issues without executing it",
                     "parameters": {
@@ -109,16 +127,16 @@ class FileTools:
                 "type": "function",
                 "function": {
                     "name": "edit_segment",
-                    "description": "Edit a specific segment in a file: replace, delete, or remove lines. Supports line ranges and content matching.",
+                    "description": "Edit a specific segment in a file: replace by lines, delete lines, or replace by exact content matching (safest).",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "file_path": {"type": "string", "description": "Path to the file"},
-                            "action": {"type": "string", "enum": ["replace", "delete", "remove"], "description": "Action: replace content, delete lines, or remove matching content"},
+                            "action": {"type": "string", "enum": ["replace", "delete", "replace_content"], "description": "Action: replace lines, delete lines, or replace_content (exact string match)"},
                             "start_line": {"type": "integer", "description": "Start line number (1-indexed). Required for replace/delete actions."},
                             "end_line": {"type": "integer", "description": "End line number (1-indexed). Required for replace/delete actions."},
-                            "new_content": {"type": "string", "description": "New content to replace with (required for replace action)"},
-                            "search_text": {"type": "string", "description": "Text to search and remove (required for remove action)"}
+                            "new_content": {"type": "string", "description": "New content to replace with (required for replace and replace_content)"},
+                            "old_content": {"type": "string", "description": "Old content to search for and replace (required for replace_content)"}
                         },
                         "required": ["file_path", "action"]
                     }
@@ -127,15 +145,16 @@ class FileTools:
             {
                 "type": "function",
                 "function": {
-                    "name": "plan_next_steps",
-                    "description": "Plan the next steps or actions needed to complete a task. Use this to break down complex tasks into smaller steps.",
+                    "name": "search_in_files",
+                    "description": "Search for a specific string or pattern inside files. Like grep.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "task_description": {"type": "string", "description": "Description of the task or goal"},
-                            "current_status": {"type": "string", "description": "Current status or what has been done so far"}
+                            "query": {"type": "string", "description": "String to search for"},
+                            "directory": {"type": "string", "description": "Directory to search (default: '.')"},
+                            "file_pattern": {"type": "string", "description": "File name pattern (e.g., '*.py')"}
                         },
-                        "required": ["task_description"]
+                        "required": ["query"]
                     }
                 }
             },
@@ -177,7 +196,9 @@ class FileTools:
                         "type": "object",
                         "properties": {
                             "file_path": {"type": "string", "description": "Path to the file to read"},
-                            "max_lines": {"type": "integer", "description": "Maximum lines to read (default: all)"}
+                            "start_line": {"type": "integer", "description": "Start line to read (default: 1)"},
+                            "end_line": {"type": "integer", "description": "End line to read (default: all)"},
+                            "max_lines": {"type": "integer", "description": "Maximum total lines to read"}
                         },
                         "required": ["file_path"]
                     }
@@ -195,6 +216,36 @@ class FileTools:
                             "target_path": {"type": "string", "description": "Target file path to copy to"}
                         },
                         "required": ["source_path", "target_path"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "debug_page_structure",
+                    "description": "Run exploratory Python code to understand page structure before creating extractor. Use BeautifulSoup to analyze HTML, find tables, check for dates, identify selectors. HTML is auto-injected.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "code": {"type": "string", "description": "Python code to explore structure (html variable is auto-injected). Example: 'from bs4 import BeautifulSoup; soup = BeautifulSoup(html, \"html.parser\"); tables = soup.find_all(\"table\"); print(f\"Tables: {len(tables)}\")"},
+                            "description": {"type": "string", "description": "What you're trying to discover (e.g., 'Find table structure and column names')"}
+                        },
+                        "required": ["code", "description"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "cleanup_url_data",
+                    "description": "Clean up all data for a processed URL: delete RAG entries and screenshots. Call after marking URL as done.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string", "description": "URL to cleanup data for"},
+                            "screenshot_paths": {"type": "array", "items": {"type": "string"}, "description": "List of screenshot paths to delete (optional)"}
+                        },
+                        "required": ["url"]
                     }
                 }
             },
@@ -230,35 +281,15 @@ class FileTools:
             {
                 "type": "function",
                 "function": {
-                    "name": "collect_selectors",
-                    "description": "First step: Analyze a website and collect all selectors, action types (click, select, fill, scroll, wait, navigate), and patterns. Save status to database.",
+                    "name": "analyze_screenshot",
+                    "description": "Analyze a screenshot image using Gemini vision model. Useful for identifying selectors or understanding page layout when HTML is complex.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "url": {"type": "string", "description": "URL to analyze"},
-                            "start_date": {"type": "string", "description": "Start date in YYYY-MM-DD format"},
-                            "end_date": {"type": "string", "description": "End date in YYYY-MM-DD format"},
-                            "task_id": {"type": "integer", "description": "Task ID from database (optional, will be auto-detected if not provided)"}
+                            "image_path": {"type": "string", "description": "Path to the screenshot image"},
+                            "prompt": {"type": "string", "description": "Analysis prompt (e.g., 'Find the CSS selector for the next page button')"}
                         },
-                        "required": ["url", "start_date", "end_date"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "scrape_meetings",
-                    "description": "Second step: Collect meeting data (date, title, URLs for meetings, agendas, documents, videos, audio). Only use after collect_selectors is done. Applies navigation actions, waits, scrolls, clicks as needed.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "url": {"type": "string", "description": "URL to scrape"},
-                            "start_date": {"type": "string", "description": "Start date in YYYY-MM-DD format"},
-                            "end_date": {"type": "string", "description": "End date in YYYY-MM-DD format"},
-                            "task_id": {"type": "integer", "description": "Task ID from database (optional, will be auto-detected if not provided)"},
-                            "selector_id": {"type": "integer", "description": "Selector ID from database (optional, will be auto-detected from task_id if not provided)"}
-                        },
-                        "required": ["url", "start_date", "end_date"]
+                        "required": ["image_path", "prompt"]
                     }
                 }
             },
@@ -344,45 +375,6 @@ class FileTools:
             {
                 "type": "function",
                 "function": {
-                    "name": "step4_analyze_extraction_plan",
-                    "description": "Step 4: Analyze scraped DOM structure and create extraction plan with selectors, action types, and field mappings for meeting data (URL, title, date, category). Shows detailed plan in logger.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "url": {"type": "string", "description": "URL to analyze for extraction plan"},
-                            "tree": {
-                                "type": "array",
-                                "description": "Optional tree structure from step1_scrape (if not provided, will scrape)",
-                                "items": {"type": "object"}
-                            }
-                        },
-                        "required": ["url"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "step5_execute_extraction",
-                    "description": "Step 5: REQUIRED after step4_analyze_extraction_plan. Execute extraction using Step 4 plan. Copies template file, generates domain-specific extractor code, executes extraction with self-healing (auto-fixes errors), and saves results as JSON. Pass plan from step4 result (use plan.get('plan') or the full plan object).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "url": {"type": "string", "description": "URL to extract meetings from"},
-                            "plan": {
-                                "type": "object",
-                                "description": "Extraction plan from step4_analyze_extraction_plan result. Must include extraction_recipe with container_selector and fields. Use the 'plan' field from step4 result."
-                            },
-                            "start_date": {"type": "string", "description": "Start date filter (YYYY-MM-DD, optional - defaults to 5 years ago)"},
-                            "end_date": {"type": "string", "description": "End date filter (YYYY-MM-DD, optional - defaults to 1 year ahead)"}
-                        },
-                        "required": ["url", "plan"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
                     "name": "browser_navigate",
                     "description": "Navigate to a URL in a browser and get page information. Opens browser, navigates to URL, waits for page load, and returns page content, title, and screenshot path.",
                     "parameters": {
@@ -428,14 +420,113 @@ class FileTools:
                         "required": ["url"]
                     }
                 }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "reset_goals",
+                    "description": "Reset all goals for a URL. Use when starting fresh workflow.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string", "description": "Target URL"}
+                        },
+                        "required": ["url"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "browser_interact",
+                    "description": "Perform browser interactions (click, scroll, fill, select) on a page. Use to load hidden content, navigate tabs, or trigger dynamic loading.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string", "description": "URL to interact with"},
+                            "actions": {
+                                "type": "array",
+                                "description": "List of actions to perform in sequence",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "type": {"type": "string", "enum": ["click", "scroll", "fill", "select", "wait"], "description": "Action type"},
+                                        "selector": {"type": "string", "description": "CSS selector for target element"},
+                                        "value": {"type": "string", "description": "Value for fill/select actions"},
+                                        "wait_after": {"type": "integer", "description": "Milliseconds to wait after action (default: 1000)"}
+                                    }
+                                }
+                            },
+                            "take_screenshot": {"type": "boolean", "description": "Take screenshot after interactions (default: true)"},
+                            "return_html": {"type": "boolean", "description": "Return HTML after interactions (default: true)"}
+                        },
+                        "required": ["url", "actions"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "mongodb_get_pending_url",
+                    "description": "Query MongoDB for the next pending URL to scrape (status != 'done'). Returns url, start_date, end_date, and _id.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "mongodb_update_url_status",
+                    "description": "Update the status of a URL in MongoDB (e.g., 'processing', 'done', 'failed').",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url_id": {"type": "string", "description": "MongoDB _id of the URL record"},
+                            "status": {"type": "string", "description": "New status: pending|processing|done|failed"},
+                            "error": {"type": "string", "description": "Error message if status is failed (optional)"}
+                        },
+                        "required": ["url_id", "status"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "mongodb_save_meetings",
+                    "description": "Save extracted meeting data to MongoDB meetings collection.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url_id": {"type": "string", "description": "MongoDB _id of the source URL"},
+                            "url": {"type": "string", "description": "Source URL"},
+                            "meetings": {
+                                "type": "array",
+                                "description": "List of meeting objects",
+                                "items": {"type": "object"}
+                            }
+                        },
+                        "required": ["url_id", "url", "meetings"]
+                    }
+                }
             }
         ]
     
     @staticmethod
-    def create_file(file_path: str, content: str) -> Dict[str, Any]:
-        """Create a new file with content."""
+    def create_file(file_path: str, content: str, auto_clean: bool = True) -> Dict[str, Any]:
+        """Create a new file with content. Automatically cleans problematic characters."""
         try:
             print(f"   📝 Creating file: {file_path}")
+            
+            # AUTO-CLEAN: Remove null bytes and other problematic characters
+            if auto_clean and file_path.endswith('.py'):
+                original_len = len(content)
+                content = content.replace('\x00', '')  # Remove null bytes
+                content = content.replace('\ufeff', '')  # Remove BOM
+                if len(content) != original_len:
+                    print(f"   🧹 Auto-cleaned {original_len - len(content)} problematic characters")
             dir_path = os.path.dirname(file_path)
             if dir_path:
                 os.makedirs(dir_path, exist_ok=True)
@@ -559,6 +650,70 @@ class FileTools:
             return {"success": False, "error": str(e)}
     
     @staticmethod
+    def exec_python_code(code: str, html_content: str = None, url: str = None, start_date: str = None, end_date: str = None) -> Dict[str, Any]:
+        """Execute Python code directly with optional HTML injection."""
+        try:
+            print(f"   🐍 Executing Python code...")
+            print(f"   📝 Code length: {len(code)} characters")
+            
+            # Create namespace with ALL variables (always present, even if None/default)
+            namespace = {
+                '__name__': '__main__',
+                '__builtins__': __builtins__,
+                'html_content': html_content or '',
+                'url': url or '',
+                'start_date': start_date or '2020-01-01',
+                'end_date': end_date or '2030-12-31'
+            }
+            
+            # Log what was injected
+            if html_content:
+                print(f"   📄 Injected HTML: {len(html_content)} characters")
+            if url:
+                print(f"   🌐 Injected URL: {url}")
+            if start_date:
+                print(f"   📅 Injected start_date: {start_date}")
+            if end_date:
+                print(f"   📅 Injected end_date: {end_date}")
+            
+            # Capture stdout
+            from io import StringIO
+            import sys
+            old_stdout = sys.stdout
+            sys.stdout = StringIO()
+            
+            try:
+                exec(code, namespace)
+                output = sys.stdout.getvalue()
+                sys.stdout = old_stdout
+                
+                print(f"   ✅ Execution successful")
+                if output:
+                    print(f"   📤 Output:\n{output}")
+                
+                return {
+                    "success": True,
+                    "output": output,
+                    "namespace": {k: str(v)[:200] for k, v in namespace.items() if not k.startswith('__')}
+                }
+            except Exception as e:
+                sys.stdout = old_stdout
+                import traceback
+                error_trace = traceback.format_exc()
+                print(f"   ❌ Execution error: {str(e)}")
+                print(f"   📤 Traceback:\n{error_trace}")
+                return {
+                    "success": False,
+                    "error": str(e),
+                    "traceback": error_trace
+                }
+                
+        except Exception as e:
+            print(f"   ❌ Error: {str(e)}")
+            import traceback
+            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+
+    @staticmethod
     def run_python(file_path: str, timeout: int = 60) -> Dict[str, Any]:
         """Execute a Python file and return output."""
         try:
@@ -659,7 +814,7 @@ class FileTools:
     
     @staticmethod
     def edit_segment(file_path: str, action: str, start_line: int = None, end_line: int = None, 
-                     new_content: str = None, search_text: str = None) -> Dict[str, Any]:
+                     new_content: str = None, search_text: str = None, **kwargs) -> Dict[str, Any]:
         """Edit a segment in a file."""
         try:
             print(f"   🔧 Editing segment in: {file_path} (action: {action})")
@@ -697,15 +852,24 @@ class FileTools:
                 del lines[start_idx:end_idx]
                 print(f"   ✅ Deleted lines {start_line}-{end_line}")
                 
-            elif action == "remove":
-                if search_text is None:
-                    return {"success": False, "error": "search_text required for remove"}
+            elif action == "replace_content":
+                if new_content is None:
+                    return {"success": False, "error": "new_content required for replace_content"}
+
+                if not search_text and not kwargs.get("old_content"):
+                    return {"success": False, "error": "old_content required for replace_content"}
                 
-                original_count = len(lines)
-                lines = [line for line in lines if search_text not in line]
-                removed_count = original_count - len(lines)
+                old_content = kwargs.get("old_content") or search_text
+                full_text = "".join(lines)
+                if old_content in full_text:
+                    full_text = full_text.replace(old_content, new_content)
+                    lines = [line + "\n" for line in full_text.split("\n")]
+                    if lines and lines[-1] == "\n":
+                        lines.pop()
+                else:
+                    return {"success": False, "error": "old_content not found in file"}
                 
-                print(f"   ✅ Removed {removed_count} line(s) containing: {search_text}")
+                print(f"   ✅ Content replaced successfully using string match")
                 
             else:
                 return {"success": False, "error": f"Unknown action: {action}"}
@@ -734,15 +898,8 @@ class FileTools:
             if current_status:
                 print(f"   📊 Current status: {current_status}")
             
-            from openai import OpenAI
-            from datetime import datetime
-            import json
-            
-            api_key = os.getenv("OPENAI_API_KEY")
-            if not api_key:
-                return {"success": False, "error": "OPENAI_API_KEY not found"}
-            
-            client = OpenAI(api_key=api_key)
+            from .llm_provider import get_gemini_client
+            client = get_gemini_client()
             
             prompt = f"""Create a detailed action plan for this task in JSON format.
 
@@ -775,8 +932,11 @@ Return ONLY valid JSON in this format:
     "created_at": "timestamp"
 }}"""
 
+            provider = os.environ.get("LLM_PROVIDER", "gemini")
+            model = "gpt-4o" if provider.lower() == "openai" else "gemini-3-flash-preview"
+
             response = client.chat.completions.create(
-                model="gpt-4o",
+                model=model,
                 messages=[
                     {"role": "system", "content": "You are a project planning expert. Generate detailed, actionable plans in JSON format."},
                     {"role": "user", "content": prompt}
@@ -854,8 +1014,8 @@ Return ONLY valid JSON in this format:
             return {"success": False, "error": str(e)}
     
     @staticmethod
-    def read_file(file_path: str, max_lines: int = None) -> Dict[str, Any]:
-        """Read file contents."""
+    def read_file(file_path: str, start_line: int = 1, end_line: int = None, max_lines: int = None) -> Dict[str, Any]:
+        """Read file contents with support for line ranges."""
         try:
             print(f"   📖 Reading file: {file_path}")
             if not os.path.exists(file_path):
@@ -863,21 +1023,35 @@ Return ONLY valid JSON in this format:
                 return {"success": False, "error": f"File not found: {file_path}"}
             
             with open(file_path, "r", encoding="utf-8") as f:
-                if max_lines:
-                    lines = [f.readline() for _ in range(max_lines)]
-                    content = "".join(lines)
-                else:
-                    content = f.read()
+                lines = f.readlines()
             
-            print(f"   ✅ File read successfully ({len(content)} characters)")
+            total_lines = len(lines)
+            
+            # Ensure indices are integers
+            start_line = int(start_line) if start_line is not None else 1
+            start_idx = max(0, start_line - 1)
+            
+            if end_line is not None:
+                end_idx = min(total_lines, int(end_line))
+            elif max_lines is not None:
+                end_idx = min(total_lines, start_idx + int(max_lines))
+            else:
+                end_idx = total_lines
+            
+            selected_lines = lines[start_idx:end_idx]
+            content = "".join(selected_lines)
+            
+            print(f"   ✅ File read successfully ({len(content)} characters, lines {start_idx+1}-{end_idx})")
             return {
                 "success": True,
                 "content": content,
                 "file_path": file_path,
-                "size": len(content)
+                "total_lines": total_lines,
+                "read_lines": len(selected_lines),
+                "range": f"{start_idx+1}-{end_idx}"
             }
         except Exception as e:
-            print(f"   ❌ Error: {str(e)}")
+            print(f"   ❌ Error reading file: {str(e)}")
             return {"success": False, "error": str(e)}
     
     @staticmethod
@@ -971,7 +1145,7 @@ Return ONLY valid JSON in this format:
         """Step 1: Scrape HTML and tree from URL. Set store_embeddings=True to embed tree nodes (slower). Use step2_chunk_store for proper chunking."""
         try:
             print(f"   🌐 Step 1: Scraping URL: {url}")
-            from agent.steps import Step1Scrape
+            from agent.steps.step1_scrape import Step1Scrape
             
             step1 = Step1Scrape()
             result = step1.execute(url, scroll=scroll, store_embeddings=store_embeddings)
@@ -993,7 +1167,7 @@ Return ONLY valid JSON in this format:
         """Step 2: Chunk and store data using universal chunking strategy."""
         try:
             print(f"   📦 Step 2: Chunking and storing data for: {url}")
-            from agent.steps import Step2ChunkStore
+            from agent.steps.step2_chunk_store import Step2ChunkStore
             
             step2 = Step2ChunkStore()
             result = step2.execute(url, html=html, tree=tree)
@@ -1014,7 +1188,7 @@ Return ONLY valid JSON in this format:
         """Step 3: Query stored data."""
         try:
             print(f"   🔍 Step 3: Querying: {question}")
-            from agent.steps import Step3Query
+            from agent.steps.step3_query import Step3Query
             
             step3 = Step3Query()
             result = step3.execute(question, type_filter=type_filter, limit=limit)
@@ -1089,56 +1263,7 @@ Return ONLY valid JSON in this format:
             print(f"   ❌ Error: {str(e)}")
             return {"success": False, "error": str(e)}
     
-    @staticmethod
-    def step4_analyze_extraction_plan(url: str, tree: List[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Step 4: Analyze and create extraction plan."""
-        try:
-            print(f"   📋 Step 4: Analyzing extraction plan for: {url}")
-            from agent.steps import Step4AnalyzeExtractionPlan
-            
-            step4 = Step4AnalyzeExtractionPlan()
-            result = step4.execute(url, tree=tree)
-            
-            if result["success"]:
-                nav_count = result.get("navigation_count", 0)
-                fields_count = result.get("fields_count", 0)
-                confidence = result.get("confidence", 0)
-                print(f"   ✅ Step 4 completed: {nav_count} navigation actions, {fields_count} fields, confidence: {confidence:.2f}")
-            else:
-                print(f"   ❌ Step 4 failed: {result.get('error')}")
-            
-            return result
-        except Exception as e:
-            print(f"   ❌ Error: {str(e)}")
-            return {"success": False, "error": str(e)}
-    
-    @staticmethod
-    def step5_execute_extraction(url: str, plan: Dict[str, Any], start_date: str = "2020-01-01", end_date: str = "2025-12-31") -> Dict[str, Any]:
-        """Step 5: Execute extraction using plan from Step 4."""
-        try:
-            print(f"   🚀 Step 5: Executing extraction for: {url}")
-            from agent.steps import Step5ExecuteExtraction
-            
-            step5 = Step5ExecuteExtraction()
-            result = step5.execute(url, plan, start_date, end_date)
-            
-            if result["success"]:
-                results_count = result.get("results_count", 0)
-                file_path = result.get("file_path", "")
-                output_path = result.get("output_path", "")
-                print(f"   ✅ Step 5 completed: {results_count} meetings extracted")
-                print(f"   📁 Extractor file: {file_path}")
-                print(f"   💾 Results saved: {output_path}")
-            else:
-                print(f"   ❌ Step 5 failed: {result.get('error')}")
-                if result.get("traceback"):
-                    print(f"   📋 Traceback: {result.get('traceback')[:500]}")
-            
-            return result
-        except Exception as e:
-            print(f"   ❌ Error: {str(e)}")
-            import traceback
-            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+    # step4 & step5 removed - replaced by core extraction system
     
     @staticmethod
     def search_files(pattern: str, directory: str = ".") -> Dict[str, Any]:
@@ -1170,8 +1295,127 @@ Return ONLY valid JSON in this format:
             return {"success": False, "error": str(e)}
     
     @staticmethod
-    def browser_navigate(url: str, wait_time: int = 2, take_screenshot: bool = True, headless: bool = True) -> Dict[str, Any]:
-        """Navigate to URL in browser and get page information."""
+    def search_in_files(query: str, directory: str = ".", file_pattern: str = "*") -> Dict[str, Any]:
+        """Search for a string inside files (implementation of search_in_files)."""
+        try:
+            print(f"   🔍 Searching for '{query}' in {directory} (pattern: {file_pattern})")
+            results = []
+            import os
+            import fnmatch
+            
+            # Use os.walk for broad search
+            for root, dirs, files in os.walk(directory):
+                if ".git" in root or "__pycache__" in root or ".venv" in root:
+                    continue
+                    
+                for filename in fnmatch.filter(files, file_pattern):
+                    file_path = os.path.join(root, filename)
+                    try:
+                        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                            for i, line in enumerate(f, 1):
+                                if query in line:
+                                    results.append({
+                                        "file": file_path,
+                                        "line": i,
+                                        "content": line.strip()
+                                    })
+                                    if len(results) >= 100:
+                                        break
+                    except:
+                        continue
+                if len(results) >= 100:
+                    break
+            
+            print(f"   ✅ Found {len(results)} matches")
+            return {
+                "success": True,
+                "query": query,
+                "results": results[:50],  # Limit to 50 for result stability
+                "total_found": len(results)
+            }
+        except Exception as e:
+            print(f"   ❌ Search in files error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def browser_interact(url: str, actions: List[Dict[str, Any]], take_screenshot: bool = True, return_html: bool = True) -> Dict[str, Any]:
+        """Perform browser interactions (click, scroll, fill) on a page."""
+        try:
+            print(f"   🎯 Interacting with: {url}")
+            print(f"   📋 Actions: {len(actions)}")
+            import asyncio
+            from pathlib import Path
+            from datetime import datetime
+            from urllib.parse import urlparse
+            from src.core.browser import BrowserManager
+            from src.core.stealth import StealthConfig
+            
+            async def _interact():
+                stealth_config = StealthConfig(use_proxy=False, randomize_viewport=True, user_agent_rotation=True)
+                
+                async with BrowserManager(stealth_config, headless=True, screenshot_mode=True) as browser:
+                    page = await browser.new_page()
+                    try:
+                        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                        await asyncio.sleep(2)
+                        
+                        for idx, action in enumerate(actions):
+                            action_type = action.get("type")
+                            selector = action.get("selector")
+                            value = action.get("value")
+                            wait_after = action.get("wait_after", 1000)
+                            
+                            print(f"   ⚡ Action {idx+1}: {action_type} {selector or ''}")
+                            
+                            if action_type == "click" and selector:
+                                await page.click(selector, timeout=5000)
+                            elif action_type == "scroll":
+                                if selector:
+                                    await page.evaluate(f"document.querySelector('{selector}').scrollIntoView()")
+                                else:
+                                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                            elif action_type == "fill" and selector and value:
+                                await page.fill(selector, value, timeout=5000)
+                            elif action_type == "select" and selector and value:
+                                await page.select_option(selector, value, timeout=5000)
+                            elif action_type == "wait":
+                                await asyncio.sleep(wait_after / 1000)
+                            
+                            await asyncio.sleep(wait_after / 1000)
+                        
+                        result = {"success": True, "url": page.url, "actions_executed": len(actions)}
+                        
+                        if return_html:
+                            content = await page.content()
+                            result["content"] = content
+                            result["content_length"] = len(content)
+                        
+                        if take_screenshot:
+                            screenshots_dir = Path(__file__).parent.parent / "screenshots"
+                            screenshots_dir.mkdir(exist_ok=True)
+                            domain = urlparse(url).netloc.replace(".", "_")
+                            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                            screenshot_path = screenshots_dir / f"{domain}_interact_{timestamp}.png"
+                            await page.screenshot(path=str(screenshot_path), full_page=True)
+                            result["screenshot_path"] = str(screenshot_path)
+                            print(f"   📸 Screenshot saved: {screenshot_path}")
+                        
+                        return result
+                    finally:
+                        await page.close()
+            
+            result = asyncio.run(_interact())
+            print(f"   ✅ Interactions completed")
+            return result
+            
+        except Exception as e:
+            print(f"   ❌ Browser interaction error: {str(e)}")
+            import traceback
+            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+
+    @staticmethod
+    def browser_navigate(url: str, wait_time: int = 2, take_screenshot: bool = True, headless: bool = True, use_rag_if_large: bool = True) -> Dict[str, Any]:
+        """Navigate to URL in browser and get page information. Automatically uses RAG for large HTML."""
         try:
             print(f"   🌐 Navigating to: {url}")
             import asyncio
@@ -1188,10 +1432,10 @@ Return ONLY valid JSON in this format:
                     user_agent_rotation=True
                 )
                 
-                async with BrowserManager(stealth_config, headless=headless) as browser:
+                async with BrowserManager(stealth_config, headless=headless, screenshot_mode=True) as browser:
                     page = await browser.new_page()
                     try:
-                        await page.goto(url, wait_until="networkidle", timeout=30000)
+                        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                         await asyncio.sleep(wait_time)
                         
                         title = await page.title()
@@ -1210,13 +1454,46 @@ Return ONLY valid JSON in this format:
                             await page.screenshot(path=str(screenshot_path), full_page=True)
                             print(f"   📸 Screenshot saved: {screenshot_path}")
                         
-                        return {
+                        # Use html_cleaner for better context
+                        from src.utils.html_cleaner import get_meeting_focused_context
+                        context = get_meeting_focused_context(content)
+                        
+                        result = {
                             "success": True,
                             "url": current_url,
                             "title": title,
+                            "content": content,  # Full HTML for extraction
+                            "html_snippet": context.get('snippet', content[:10000]),  # Cleaned snippet for analysis
+                            "structure": context.get('structure', {}),
+                            "suggested_containers": context.get('suggested_containers', []),
                             "content_length": len(content),
                             "screenshot_path": str(screenshot_path) if screenshot_path else None
                         }
+                        
+                        # AUTO-RAG: If HTML is large, automatically create RAG chunks
+                        if use_rag_if_large and len(content) > 100000:
+                            print(f"   📦 HTML is large ({len(content)} chars), auto-creating RAG chunks...")
+                            try:
+                                from agent.steps.step2_chunk_store import Step2ChunkStore
+                                
+                                # Skip step1 (browser scraping) - we already have HTML
+                                # Go directly to chunking
+                                step2 = Step2ChunkStore()
+                                step2_result = step2.execute(current_url, html=content, tree=None)
+                                
+                                if step2_result.get("success"):
+                                    result["rag_enabled"] = True
+                                    result["rag_chunks"] = step2_result.get("num_chunks", 0)
+                                    print(f"   ✅ RAG enabled: {result['rag_chunks']} chunks created")
+                                else:
+                                    print(f"   ⚠️  RAG chunking failed: {step2_result.get('error')}")
+                                    print("   Continuing with full HTML context...")
+                            except Exception as e:
+                                print(f"   ⚠️  RAG creation failed: {str(e)}")
+                                print("   Continuing with full HTML context...")
+                                result["rag_enabled"] = False
+                        
+                        return result
                     finally:
                         await page.close()
             
@@ -1248,7 +1525,8 @@ Return ONLY valid JSON in this format:
                 async with BrowserManager(stealth_config, headless=True) as browser:
                     page = await browser.new_page()
                     try:
-                        await page.goto(url, wait_until="networkidle", timeout=30000)
+                        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                        await asyncio.sleep(1)
                         await page.wait_for_selector(selector, timeout=wait_time * 1000)
                         
                         element_info = await page.evaluate(f"""
@@ -1314,25 +1592,26 @@ Return ONLY valid JSON in this format:
                 async with BrowserManager(stealth_config, headless=True) as browser:
                     page = await browser.new_page(allow_resources=True)
                     try:
-                        await page.goto(url, wait_until="networkidle", timeout=30000)
+                        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                         await asyncio.sleep(wait_time)
                         
-                        if not output_path:
+                        final_path = output_path
+                        if not final_path:
                             screenshots_dir = Path(__file__).parent.parent / "screenshots"
                             screenshots_dir.mkdir(exist_ok=True)
                             
                             domain = urlparse(url).netloc.replace(".", "_")
                             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                            output_path = screenshots_dir / f"{domain}_{timestamp}.png"
+                            final_path = screenshots_dir / f"{domain}_{timestamp}.png"
                         else:
-                            output_path = Path(output_path)
-                            output_path.parent.mkdir(parents=True, exist_ok=True)
+                            final_path = Path(final_path)
+                            final_path.parent.mkdir(parents=True, exist_ok=True)
                         
-                        await page.screenshot(path=str(output_path), full_page=True)
+                        await page.screenshot(path=str(final_path), full_page=True)
                         
                         return {
                             "success": True,
-                            "screenshot_path": str(output_path),
+                            "screenshot_path": str(final_path),
                             "url": url
                         }
                     finally:
@@ -1346,7 +1625,571 @@ Return ONLY valid JSON in this format:
             print(f"   ❌ Screenshot error: {str(e)}")
             import traceback
             return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+    @staticmethod
+    def analyze_screenshot(image_path: str, prompt: str) -> Dict[str, Any]:
+        """Analyze a screenshot image using Gemini vision model."""
+        try:
+            print(f"   👁️ Analyzing screenshot: {image_path}")
+            import google.generativeai as genai
+            from PIL import Image
+            import os
+            
+            api_key = os.getenv("GEMINI_API_KEY")
+            if not api_key:
+                return {"success": False, "error": "GEMINI_API_KEY not found in environment"}
+            
+            genai.configure(api_key=api_key)
+            model = genai.GenerativeModel('gemini-2.0-flash-exp')
+            
+            if not os.path.exists(image_path):
+                return {"success": False, "error": f"Image file not found: {image_path}"}
+            
+            img = Image.open(image_path)
+            response = model.generate_content([prompt, img])
+            
+            return {
+                "success": True,
+                "analysis": response.text,
+                "image_path": image_path
+            }
+        except Exception as e:
+            print(f"   ❌ Screenshot analysis error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def analyze_domain(url: str, goal: str = "Extract meeting data", force_refresh: bool = False) -> Dict[str, Any]:
+        """Goal-oriented domain analysis. Tries multiple approaches and stops when one succeeds."""
+        try:
+            print(f"   🎯 Analyzing domain: {url}")
+            print(f"   📋 Goal: {goal}")
+            from agent.steps.step1_domain_analysis import Step1DomainAnalysis
+            
+            analyzer = Step1DomainAnalysis()
+            result = analyzer.execute(url, goal, force_refresh)
+            
+            if result.get("success"):
+                print(f"   ✅ Analysis succeeded using: {result.get('approach_used')}")
+                print(f"   📊 Confidence: {result.get('confidence', 0):.2f}")
+                if result.get("container_selector"):
+                    print(f"   🎯 Container: {result.get('container_selector')}")
+            else:
+                print(f"   ⚠️ Analysis could not identify locators")
+            
+            return result
+        except Exception as e:
+            print(f"   ❌ Domain analysis error: {str(e)}")
+            import traceback
+            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+
+    @staticmethod
+    def run_pipeline(
+        url: str, 
+        goal: str = "Extract meeting data",
+        start_date: str = None,
+        end_date: str = None,
+        force_refresh: bool = False
+    ) -> Dict[str, Any]:
+        """Complete end-to-end extraction pipeline."""
+        try:
+            print(f"   🚀 Running extraction pipeline for: {url}")
+            from agent.steps.extraction_pipeline import run_pipeline as execute_pipeline
+            
+            result = execute_pipeline(url, goal, start_date, end_date, force_refresh)
+            
+            if result.get("success"):
+                print(f"   ✅ Pipeline completed: {result['summary']['meetings_extracted']} meetings")
+                print(f"   📁 Output: {result['summary']['output_file']}")
+            else:
+                print(f"   ❌ Pipeline failed: {result.get('error', 'Unknown error')}")
+            
+            return result
+        except Exception as e:
+            print(f"   ❌ Pipeline error: {str(e)}")
+            import traceback
+            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+
+    @staticmethod
+    def extract_data(url: str, start_date: str = None, end_date: str = None) -> Dict[str, Any]:
+        """Extract data using discovered locators from analyze_domain."""
+        try:
+            print(f"   📊 Extracting data from: {url}")
+            from agent.steps.step2_extract_data import extract_data as execute_extraction
+            
+            result = execute_extraction(url, start_date, end_date)
+            
+            if result.get("success"):
+                print(f"   ✅ Extracted {result.get('meetings_count', 0)} meetings")
+                print(f"   💾 Saved to: {result.get('output_path', '')}")
+            else:
+                print(f"   ❌ Extraction failed: {result.get('error', 'Unknown error')}")
+            
+            return result
+        except Exception as e:
+            print(f"   ❌ Extraction error: {str(e)}")
+            import traceback
+            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+
+    @staticmethod
+    def collect_selectors(url: str, start_date: str, end_date: str, task_id: int = None) -> Dict[str, Any]:
+        """Analyze a website and collect selectors using browser-first approach with Gemini."""
+        try:
+            print(f"   🔍 Analyzing selectors for: {url}")
+            import asyncio
+            import json
+            from bs4 import BeautifulSoup
+            from agent.llm_provider import get_gemini_client
+            from src.core.browser import BrowserManager
+            from src.core.stealth import StealthConfig
+            from agent.database import AgentDatabase
+            client = get_gemini_client()
+
+            async def _collect():
+                stealth_config = StealthConfig(use_proxy=False, randomize_viewport=True, user_agent_rotation=True)
+                async with BrowserManager(stealth_config, headless=True, screenshot_mode=True) as browser:
+                    page = await browser.new_page()
+                    try:
+                        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                        await asyncio.sleep(2)
+                        
+                        html = await page.content()
+                        soup = BeautifulSoup(html, "html.parser")
+                        # Get a condensed version of the DOM for analysis
+                        page_text = soup.get_text(separator="\n", strip=True)[:15000]
+                        
+                        selector_prompt = f"""Analyze this government meeting page to identify extraction selectors.
+URL: {url}
+
+Page Content Snippet:
+{page_text}
+
+**Your Goal:** Identify the most robust CSS selectors for extracting meeting data.
+1. **Container Selector:** Which element wraps each individual meeting item? (e.g., `table tbody tr`, `.meeting-row`)
+2. **Field Selectors:**
+   - **date**: Select the element containing the date. Suggest a regex that handles common formats AND variations without commas (e.g., `\\w+ \\d{{1,2}},? \\d{{4}}`).
+   - **title**: Select the title/type (e.g., 'Regular Meeting').
+   - **url**: Select the document link (href).
+3. **Category Detection:** What keywords identify 'agenda', 'minutes', 'video', 'packet'?
+
+Respond with JSON:
+{{
+    "selectors": {{
+        "container": "...",
+        "date": {{ "selector": "...", "regex": "..." }},
+        "title": "...",
+        "url": "..."
+    }},
+    "site_type": "civicplus|granicus|custom",
+    "navigation_needed": false,
+    "confidence": 0.9,
+    "mapping": {{
+        "agenda": ["agenda", "Agenda"],
+        "minutes": ["minutes", "Minutes"]
+    }}
+}}"""
+                        
+                        provider = os.environ.get("LLM_PROVIDER", "gemini")
+                        model = "gpt-4o" if provider.lower() == "openai" else "gemini-3-flash-preview"
+
+                        response = client.chat.completions.create(
+                            model=model,
+                            messages=[
+                                {"role": "system", "content": "You are an expert web scraping analyst. Provide robust, tested CSS selectors."},
+                                {"role": "user", "content": selector_prompt}
+                            ],
+                            response_format={"type": "json_object"},
+                            temperature=0.1
+                        )
+                        
+                        analysis = json.loads(response.choices[0].message.content)
+                        return analysis
+                    finally:
+                        await page.close()
+
+            result = asyncio.run(_collect())
+            return {"success": True, "analysis": result, "url": url}
+        except Exception as e:
+            print(f"   ❌ Selector collection error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def scrape_meetings(url: str, start_date: str, end_date: str, task_id: int = None, selector_id: int = None) -> Dict[str, Any]:
+        """Execute meeting extraction using the best available method."""
+        try:
+            print(f"   🌐 Scraping meetings from: {url}")
+            from agent.steps.step5_execute_extraction import Step5ExecuteExtraction
+            from agent.storage.step_storage import StepStorage
+            
+            # Check if we already have a plan from Step 4
+            step_storage = StepStorage()
+            step4_output = step_storage.get_step_output(url, "step4_analyze_extraction_plan")
+            
+            if step4_output and step4_output.get("output", {}).get("success"):
+                plan = step4_output.get("output", {}).get("plan")
+                print(f"   📋 Found existing extraction plan. Executing Step 5...")
+                step5 = Step5ExecuteExtraction()
+                return step5.execute(url, plan, start_date, end_date)
+            
+            return {
+                "success": False, 
+                "error": "No extraction plan found. Please run 'collect_selectors' or 'step4_analyze_extraction_plan' first.",
+                "url": url
+            }
+        except Exception as e:
+            print(f"   ❌ Scrape error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def execute_shell_command(command: str) -> Dict[str, Any]:
+        """Execute a shell command and return output."""
+        try:
+            print(f"   💻 Executing command: {command}")
+            process = subprocess.Popen(
+                command,
+                shell=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True
+            )
+            stdout, stderr = process.communicate()
+            return {
+                "success": True,
+                "stdout": stdout,
+                "stderr": stderr,
+                "exit_code": process.returncode
+            }
+        except Exception as e:
+            print(f"   ❌ Command error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def cleanup_tools_files() -> Dict[str, Any]:
+        """Delete files in specific directories created by tools."""
+        try:
+            print(f"   🧹 Cleaning up tool-generated files...")
+            dirs_to_clean = ["agent/extractors", "agent/output", "screenshots"]
+            deleted_files = []
+            
+            for d in dirs_to_clean:
+                path = Path(d)
+                if path.exists():
+                    for f in path.iterdir():
+                        if f.is_file() and f.name != "__init__.py":
+                            f.unlink()
+                            deleted_files.append(str(f))
+            
+            return {"success": True, "deleted_files": deleted_files}
+        except Exception as e:
+            print(f"   ❌ Cleanup error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def mark_goal_complete(url: str, goal_id: str, goal_name: str, result: Any = None, notes: str = None) -> Dict[str, Any]:
+        """Mark a workflow goal as complete."""
+        try:
+            from agent.storage.goal_tracker import GoalTracker
+            tracker = GoalTracker()
+            result_data = tracker.mark_goal_complete(url, goal_id, goal_name, result, notes)
+            print(f"   ✅ Goal '{goal_id}' marked complete: {goal_name}")
+            return result_data
+        except Exception as e:
+            print(f"   ❌ Error marking goal complete: {str(e)}")
+            return {"success": False, "error": str(e)}
     
+    @staticmethod
+    def is_goal_complete(url: str, goal_id: str) -> Dict[str, Any]:
+        """Check if a goal is already completed."""
+        try:
+            from agent.storage.goal_tracker import GoalTracker
+            tracker = GoalTracker()
+            is_complete = tracker.is_goal_complete(url, goal_id)
+            print(f"   {'✅' if is_complete else '⏳'} Goal '{goal_id}' status: {'completed' if is_complete else 'pending'}")
+            return {"success": True, "goal_id": goal_id, "is_complete": is_complete}
+        except Exception as e:
+            print(f"   ❌ Error checking goal status: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    @staticmethod
+    def get_goal_result(url: str, goal_id: str) -> Dict[str, Any]:
+        """Get result data from a completed goal."""
+        try:
+            from agent.storage.goal_tracker import GoalTracker
+            tracker = GoalTracker()
+            result = tracker.get_goal_result(url, goal_id)
+            if result:
+                print(f"   ✅ Retrieved result for goal '{goal_id}'")
+                return {"success": True, "goal_id": goal_id, "result": result}
+            else:
+                print(f"   ⏳ No result found for goal '{goal_id}' (not complete or no result saved)")
+                return {"success": False, "error": "Goal not complete or no result saved", "goal_id": goal_id}
+        except Exception as e:
+            print(f"   ❌ Error getting goal result: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    @staticmethod
+    def get_progress_summary(url: str, workflow_goals: List[str]) -> Dict[str, Any]:
+        """Get workflow progress summary."""
+        try:
+            from agent.storage.goal_tracker import GoalTracker
+            tracker = GoalTracker()
+            summary = tracker.get_progress_summary(url, workflow_goals)
+            print(f"   📊 Progress: {summary['progress_percentage']}% ({summary['completed']}/{summary['total_goals']} goals)")
+            if summary['next_goal']:
+                print(f"   ⏭️  Next goal: {summary['next_goal']}")
+            return {"success": True, **summary}
+        except Exception as e:
+            print(f"   ❌ Error getting progress: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    @staticmethod
+    def reset_goals(url: str) -> Dict[str, Any]:
+        """Reset all goals for a URL."""
+        try:
+            from agent.storage.goal_tracker import GoalTracker
+            tracker = GoalTracker()
+            result = tracker.reset_goals(url)
+            print(f"   🔄 Goals reset for URL: {url}")
+            return result
+        except Exception as e:
+            print(f"   ❌ Error resetting goals: {str(e)}")
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def mongodb_get_pending_url() -> Dict[str, Any]:
+        """Get next pending URL from MongoDB."""
+        try:
+            print(f"   🔍 Querying MongoDB for pending URL...")
+            import os
+            from pymongo import MongoClient
+            
+            mongodb_uri = os.getenv("MONGODB_URI")
+            if not mongodb_uri:
+                return {"success": False, "error": "MONGODB_URI not found in environment"}
+            
+            client = MongoClient(mongodb_uri)
+            db = client['gov_meetings']
+            urls_collection = db['scraper_urls']
+            
+            pending_url = urls_collection.find_one(
+                {"status": {"$ne": "done"}},
+                sort=[("_id", 1)]
+            )
+            
+            if not pending_url:
+                print(f"   ℹ️  No pending URLs found - Agent should exit")
+                return {
+                    "success": True,
+                    "action": "exit",
+                    "url": None,
+                    "reason": "No pending URLs found",
+                    "message": "No pending URLs found. All URLs have been processed."
+                }
+            
+            # Also return start_date and end_date for filtering
+            result = {
+                "success": True,
+                "start_date": pending_url.get("start_date", "2020-01-01"),
+                "end_date": pending_url.get("end_date", "2030-12-31"),
+                "url_id": str(pending_url["_id"]),
+                "url": pending_url["url"],
+                "start_date": pending_url.get("start_date"),
+                "end_date": pending_url.get("end_date"),
+                "status": pending_url.get("status", "pending")
+            }
+            print(f"   ✅ Found pending URL: {result['url']}")
+            return result
+        except Exception as e:
+            print(f"   ❌ MongoDB query error: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    @staticmethod
+    def mongodb_update_url_status(url_id: str, status: str, error: str = None) -> Dict[str, Any]:
+        """Update URL status in MongoDB."""
+        try:
+            print(f"   💾 Updating URL status to: {status}")
+            import os
+            from pymongo import MongoClient
+            from bson.objectid import ObjectId
+            
+            mongodb_uri = os.getenv("MONGODB_URI")
+            if not mongodb_uri:
+                return {"success": False, "error": "MONGODB_URI not found in environment"}
+            
+            client = MongoClient(mongodb_uri)
+            db = client['gov_meetings']
+            urls_collection = db['scraper_urls']
+            
+            update_data = {"status": status, "updated_at": datetime.now()}
+            if error:
+                update_data["error"] = error
+            
+            result = urls_collection.update_one(
+                {"_id": ObjectId(url_id)},
+                {"$set": update_data}
+            )
+            
+            if result.modified_count > 0:
+                print(f"   ✅ Status updated successfully")
+                return {"success": True, "modified_count": result.modified_count}
+            else:
+                print(f"   ⚠️  No document updated (url_id may not exist)")
+                return {"success": False, "error": "No document updated"}
+        except Exception as e:
+            print(f"   ❌ MongoDB update error: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    @staticmethod
+    def mongodb_save_meetings(url_id: str, url: str, meetings: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Save extracted meetings to MongoDB."""
+        try:
+            print(f"   💾 Saving {len(meetings)} meetings to MongoDB...")
+            import os
+            from pymongo import MongoClient
+            from bson.objectid import ObjectId
+            
+            mongodb_uri = os.getenv("MONGODB_URI")
+            if not mongodb_uri:
+                return {"success": False, "error": "MONGODB_URI not found in environment"}
+            
+            client = MongoClient(mongodb_uri)
+            db = client['gov_meetings']
+            meetings_collection = db['meetings']
+            
+            for meeting in meetings:
+                meeting["source_url_id"] = ObjectId(url_id)
+                meeting["source_url"] = url
+                meeting["scraped_at"] = datetime.now()
+            
+            if meetings:
+                result = meetings_collection.insert_many(meetings)
+                print(f"   ✅ Saved {len(result.inserted_ids)} meetings")
+                return {
+                    "success": True,
+                    "inserted_count": len(result.inserted_ids),
+                    "inserted_ids": [str(id) for id in result.inserted_ids]
+                }
+            else:
+                print(f"   ℹ️  No meetings to save")
+                return {"success": True, "inserted_count": 0, "message": "No meetings to save"}
+        except Exception as e:
+            print(f"   ❌ MongoDB save error: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    @staticmethod
+    def debug_page_structure(code: str, description: str, html_content: str = None) -> Dict[str, Any]:
+        """Run exploratory Python code to understand page structure."""
+        try:
+            print(f"   🔍 Debug: {description}")
+            print(f"   📝 Code length: {len(code)} characters")
+            
+            # Create namespace with common imports and injected HTML
+            namespace = {
+                '__name__': '__main__',
+                '__builtins__': __builtins__,
+                'html': html_content or '',
+                'html_content': html_content or '',  # Alias
+            }
+            
+            # Pre-import common libraries
+            exec("from bs4 import BeautifulSoup", namespace)
+            exec("import re", namespace)
+            exec("import json", namespace)
+            
+            if html_content:
+                print(f"   📄 HTML injected: {len(html_content)} characters")
+            
+            # Capture stdout
+            from io import StringIO
+            import sys
+            old_stdout = sys.stdout
+            sys.stdout = StringIO()
+            
+            try:
+                exec(code, namespace)
+                output = sys.stdout.getvalue()
+                sys.stdout = old_stdout
+                
+                print(f"   ✅ Debug execution successful")
+                if output:
+                    print(f"   📤 Debug output:\n{output}")
+                
+                return {
+                    "success": True,
+                    "output": output,
+                    "description": description
+                }
+            except Exception as e:
+                sys.stdout = old_stdout
+                import traceback
+                error_trace = traceback.format_exc()
+                print(f"   ❌ Debug execution error: {str(e)}")
+                print(f"   📤 Traceback:\n{error_trace}")
+                return {
+                    "success": False,
+                    "error": str(e),
+                    "traceback": error_trace,
+                    "description": description
+                }
+        except Exception as e:
+            print(f"   ❌ Debug setup error: {str(e)}")
+            import traceback
+            return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
+    
+    @staticmethod
+    def cleanup_url_data(url: str, screenshot_paths: List[str] = None) -> Dict[str, Any]:
+        """Clean up all data for a processed URL: RAG entries and screenshots."""
+        try:
+            print(f"   🧹 Cleaning up data for: {url}")
+            results = {"success": True, "rag_deleted": 0, "screenshots_deleted": 0}
+            
+            # 1. Delete RAG entries
+            try:
+                from agent.storage.qdrant_store import QdrantStore
+                qdrant = QdrantStore()
+                rag_result = qdrant.delete_by_url(url)
+                results["rag_deleted"] = rag_result
+                print(f"   🗑️  Deleted RAG entries for URL")
+            except Exception as e:
+                print(f"   ⚠️  RAG cleanup failed: {str(e)}")
+                results["rag_error"] = str(e)
+            
+            # 2. Delete screenshots for this domain
+            try:
+                from urllib.parse import urlparse
+                domain = urlparse(url).netloc.replace(".", "_")
+                screenshots_dir = Path(__file__).parent.parent / "screenshots"
+                
+                if screenshots_dir.exists():
+                    # Find all screenshots for this domain
+                    pattern = f"{domain}_*.png"
+                    screenshots = list(screenshots_dir.glob(pattern))
+                    
+                    for screenshot in screenshots:
+                        screenshot.unlink()
+                        results["screenshots_deleted"] += 1
+                    
+                    if results["screenshots_deleted"] > 0:
+                        print(f"   🗑️  Deleted {results['screenshots_deleted']} screenshots")
+            except Exception as e:
+                print(f"   ⚠️  Screenshot cleanup failed: {str(e)}")
+                results["screenshot_error"] = str(e)
+            
+            # 3. Delete specific screenshot paths if provided
+            if screenshot_paths:
+                for path in screenshot_paths:
+                    try:
+                        if os.path.exists(path):
+                            os.remove(path)
+                            results["screenshots_deleted"] += 1
+                    except Exception as e:
+                        print(f"   ⚠️  Failed to delete {path}: {str(e)}")
+            
+            print(f"   ✅ Cleanup complete")
+            return results
+            
+        except Exception as e:
+            print(f"   ❌ Cleanup error: {str(e)}")
+            return {"success": False, "error": str(e)}
+
     @staticmethod
     def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a tool by name."""
@@ -1368,6 +2211,12 @@ Return ONLY valid JSON in this format:
                 arguments["file_path"],
                 arguments.get("timeout", 60)
             )
+        elif tool_name == "exec_python_code":
+            return FileTools.exec_python_code(
+                arguments["code"],
+                arguments.get("html_content"),
+                arguments.get("url")
+            )
         elif tool_name == "check_compiler_error":
             return FileTools.check_compiler_error(arguments["file_path"])
         elif tool_name == "format_python_code":
@@ -1379,12 +2228,7 @@ Return ONLY valid JSON in this format:
                 arguments.get("start_line"),
                 arguments.get("end_line"),
                 arguments.get("new_content"),
-                arguments.get("search_text")
-            )
-        elif tool_name == "plan_next_steps":
-            return FileTools.plan_next_steps(
-                arguments["task_description"],
-                arguments.get("current_status")
+                arguments.get("old_content")
             )
         elif tool_name == "wait":
             return FileTools.wait(arguments["seconds"])
@@ -1396,7 +2240,15 @@ Return ONLY valid JSON in this format:
         elif tool_name == "read_file":
             return FileTools.read_file(
                 arguments["file_path"],
+                arguments.get("start_line", 1),
+                arguments.get("end_line"),
                 arguments.get("max_lines")
+            )
+        elif tool_name == "search_in_files":
+            return FileTools.search_in_files(
+                arguments["query"],
+                arguments.get("directory", "."),
+                arguments.get("file_pattern", "*")
             )
         elif tool_name == "copy_file":
             return FileTools.copy_file(
@@ -1412,10 +2264,6 @@ Return ONLY valid JSON in this format:
             return FileTools.kill_stuck_process(
                 arguments.get("process_id")
             )
-        elif tool_name == "collect_selectors":
-            return {"success": False, "error": "Use step4_analyze_extraction_plan instead of collect_selectors"}
-        elif tool_name == "scrape_meetings":
-            return {"success": False, "error": "scrape_meetings must be called through orchestrator"}
         elif tool_name == "step1_scrape":
             return FileTools.step1_scrape(
                 arguments["url"],
@@ -1440,38 +2288,17 @@ Return ONLY valid JSON in this format:
             )
         elif tool_name == "get_qdrant_info":
             return FileTools.get_qdrant_info()
-        elif tool_name == "step4_analyze_extraction_plan":
-            return FileTools.step4_analyze_extraction_plan(
-                arguments["url"],
-                arguments.get("tree")
+        elif tool_name == "analyze_screenshot":
+            return FileTools.analyze_screenshot(
+                arguments["image_path"],
+                arguments["prompt"]
             )
-        elif tool_name == "step5_execute_extraction":
-            url = arguments.get("url")
-            plan = arguments.get("plan")
-            
-            if not plan:
-                print(f"   ⚠️  Plan not provided, attempting to load from saved file...")
-                from pathlib import Path
-                from urllib.parse import urlparse
-                
-                domain = urlparse(url).netloc.replace("www.", "").replace(".", "_") if url else ""
-                plan_file = Path(__file__).parent.parent / "output" / f"{domain}_extraction_plan.json"
-                
-                if plan_file.exists():
-                    try:
-                        with open(plan_file, 'r', encoding='utf-8') as f:
-                            plan = json.load(f)
-                        print(f"   ✅ Loaded plan from: {plan_file}")
-                    except Exception as e:
-                        return {"success": False, "error": f"Plan required but not provided and could not load from file: {str(e)}"}
-                else:
-                    return {"success": False, "error": f"Plan required but not provided. Run step4_analyze_extraction_plan first to create the plan, or provide plan parameter."}
-            
-            return FileTools.step5_execute_extraction(
-                url,
-                plan,
-                arguments.get("start_date"),
-                arguments.get("end_date")
+        elif tool_name == "browser_interact":
+            return FileTools.browser_interact(
+                arguments["url"],
+                arguments["actions"],
+                arguments.get("take_screenshot", True),
+                arguments.get("return_html", True)
             )
         elif tool_name == "browser_navigate":
             return FileTools.browser_navigate(
@@ -1491,6 +2318,35 @@ Return ONLY valid JSON in this format:
                 arguments["url"],
                 arguments.get("output_path"),
                 arguments.get("wait_time", 2)
+            )
+        elif tool_name == "reset_goals":
+            return FileTools.reset_goals(
+                arguments["url"]
+            )
+        elif tool_name == "mongodb_get_pending_url":
+            return FileTools.mongodb_get_pending_url()
+        elif tool_name == "mongodb_update_url_status":
+            return FileTools.mongodb_update_url_status(
+                arguments["url_id"],
+                arguments["status"],
+                arguments.get("error")
+            )
+        elif tool_name == "mongodb_save_meetings":
+            return FileTools.mongodb_save_meetings(
+                arguments["url_id"],
+                arguments["url"],
+                arguments.get("meetings", [])
+            )
+        elif tool_name == "debug_page_structure":
+            return FileTools.debug_page_structure(
+                arguments["code"],
+                arguments["description"],
+                arguments.get("html_content")
+            )
+        elif tool_name == "cleanup_url_data":
+            return FileTools.cleanup_url_data(
+                arguments["url"],
+                arguments.get("screenshot_paths")
             )
         else:
             return {"success": False, "error": f"Unknown tool: {tool_name}"}

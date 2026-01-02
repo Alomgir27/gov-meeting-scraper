@@ -26,3 +26,14 @@ domain_html/
 *.pdf
 assignment_text.txt
 html_collector.py
+
+# Generated agent outputs
+output/*.json
+screenshots/*.png
+agent/scrapers/configs/*.json
+agent/scrapers/extractors/*_extractor.py
+
+# Database files
+agent_progress.db
+qdrant_storage/
+storage/

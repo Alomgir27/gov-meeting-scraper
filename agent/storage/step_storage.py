@@ -25,16 +25,8 @@ class StepStorage:
         decisions: Dict[str, Any] = None
     ) -> str:
         """Save step output with AI-generated summary and next steps."""
-        from openai import OpenAI
-        import os
-        from dotenv import load_dotenv
-        load_dotenv()
-        
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            return None
-        
-        client = OpenAI(api_key=api_key)
+        from ..llm_provider import get_gemini_client
+        client = get_gemini_client()
         
         output_json = json.dumps(output, indent=2, default=str)
         
@@ -59,8 +51,11 @@ Respond in JSON:
 }}
 """
             try:
+                provider = os.environ.get("LLM_PROVIDER", "gemini")
+                model = "gpt-4o" if provider.lower() == "openai" else "gemini-3-flash-preview"
+                
                 response = client.chat.completions.create(
-                    model="gpt-4o",
+                    model=model,
                     messages=[
                         {"role": "system", "content": "You are a workflow analyzer. Summarize steps and suggest next actions."},
                         {"role": "user", "content": prompt}
