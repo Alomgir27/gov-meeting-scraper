@@ -4,8 +4,8 @@ File Agent System - LLM-powered file operations using OpenAI function calling.
 import os
 import json
 from typing import List, Dict, Any
-from openai import OpenAI
 from dotenv import load_dotenv
+from .llm_provider import get_gemini_client
 from .tools import FileTools
 import time
 load_dotenv()
@@ -14,73 +14,64 @@ load_dotenv()
 class FileAgent:
     """Agent that uses LLM with function calling to perform file operations."""
     
-    def __init__(self, model: str = "gpt-4o"):
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise ValueError("OPENAI_API_KEY not found in environment")
+    def __init__(self, model: str = None):
+        provider = os.getenv("LLM_PROVIDER", "anthropic")
+        if model is None:
+            if provider.lower() == "openai":
+                model = "gpt-4o"
+            elif provider.lower() == "anthropic":
+                model = "claude-sonnet-4-20250514"
+            else:
+                model = "gemini-3-flash-preview"
         
-        self.client = OpenAI(api_key=api_key)
+        # Import provider functions
+        from .llm_provider import get_anthropic_client, get_openai_client
+        
+        if provider.lower() == "anthropic":
+            self.client = get_anthropic_client(model_name=model)
+        elif provider.lower() == "openai":
+            self.client = get_openai_client(model_name=model)
+        else:
+            from .llm_provider import get_gemini_client
+            self.client = get_gemini_client(model_name=model)
         self.model = model
         self.tools = FileTools.get_tool_definitions()
+        self.full_html_cache = {}  # Store full HTML to avoid truncation
         self.messages = [{
             "role": "system",
-            "content": """You are a helpful assistant with access to file operations and web scraping tools.
+            "content": """You are an autonomous agent designed for precision government meeting data extraction.
 
-**File Operations:**
-- Use search_files to find files when path is unknown
-- Use check_compiler_error before running Python files
-- Use wait when code execution takes time
-- Use plan_next_steps to break down complex tasks
+### CRITICAL: BE EFFICIENT - NO REDUNDANT TOOL CALLS
+**Before calling a tool, check if you already have the data:**
+- If browser_navigate returned HTML content → you have the HTML, don't call step1_scrape
+- If you have selectors from one analysis → don't re-analyze the same page
+- Choose ONE tool per data type, not multiple tools that return the same thing
 
-**Web Scraping Workflow (Step-by-Step):**
-1. **step1_scrape**: Scrape HTML and tree structure from a URL
-   - Use this first to collect raw data from a website
-   - Automatically stores HTML and tree nodes in Qdrant database
-   - Returns tree data structure
-   
-2. **step2_chunk_store**: Embed and store HTML in Qdrant (optional, step1 already stores data)
-   - Use this if you need to store additional HTML content
-   - Creates embedding of HTML text, stores in vector database
-   
-3. **step3_query**: Query stored data using RAG
-   - Use this after step1_scrape to search and get answers
-   - Returns AI-generated answers based on stored HTML content
-   - Use questions like "show me the top data" or "what information is stored"
+### TOOL SELECTION GUIDE
+- **browser_navigate**: Returns HTML + screenshot (use for basic extraction)
+- **step1_scrape**: Returns HTML + tree structure (use if you need embeddings/RAG)
+- **collect_selectors**: Analyzes page structure using LLM (use if you need intelligent selector discovery)
+- **step5_execute_extraction**: Executes pre-generated extraction code
 
-4. **step4_analyze_extraction_plan**: Analyze DOM structure and create extraction plan
-   - Analyzes scraped tree structure to identify selectors for meeting data
-   - Creates plan with navigation actions, field selectors (URL, title, date, category)
-   - Shows detailed plan in logger with all selectors and action types
-   - Returns extraction plan JSON with container_selector and fields configuration
-   - SAVES plan as JSON file to output/{domain}_extraction_plan.json
-   - CRITICAL: Pass tree from step1_scrape result (use result.get('data')) to avoid re-scraping
-   - Use this to understand how to extract structured meeting data
+**NEVER call multiple tools that return the same data.**
 
-5. **step5_execute_extraction**: Execute extraction using Step 4 plan
-   - REQUIRED after step4_analyze_extraction_plan completes successfully
-   - Copies template file, generates domain-specific extractor code
-   - Executes extraction with self-healing (auto-fixes errors and retries)
-   - Saves extracted meetings as JSON file
-   - Returns extracted meeting data with results count
+### MANDATORY REPORTING FORMAT
+For every sub-task:
+1. **Set Goal**: State the objective
+2. **Action**: Describe the tool and why (mention if using cached data)
+3. **Analysis/Outcome**: Analyze the result
+4. **Tick Done**: Mark complete: [x] (Goal Name) - DONE
 
-**Workflow Example:**
-- User: "collect the dom store and show me the top few data after embedding"
-  1. Call step1_scrape(url from input_tasks.json) - stores HTML and tree nodes in Qdrant
-  2. Call step3_query(question="show me the top data from the stored content") - retrieves and shows data
+### CORE WORKFLOW
+1. **Analyze**: Use browser_navigate (gets HTML + screenshot)
+2. **Map**: Identify selectors from HTML
+3. **Extract**: Generate extraction code, execute it
+4. **Verify**: Confirm data matches source
 
-- User: "analyze and create extraction plan for meeting data"
-  1. Call step1_scrape(url) - get tree structure, returns result with 'data' field (tree data is large, don't pass it directly)
-  2. Call step4_analyze_extraction_plan(url) - step4 will automatically use tree from step1 if available, or re-scrape if needed
-  3. Call step5_execute_extraction(url, plan=step4_result.get('plan')) - executes extraction and saves results
-
-**IMPORTANT: All data is stored in Qdrant database, no local files are created.**
-**IMPORTANT: After step1 completes, ALWAYS call step3_query to show/retrieve the stored data.**
-**IMPORTANT: Step 4 saves plan JSON to output/{domain}_extraction_plan.json automatically.**
-**IMPORTANT: Tree data from step1 is too large to pass directly. Step4 will automatically use it from context or re-scrape if needed.**
-**IMPORTANT: After step4 completes, ALWAYS call step5_execute_extraction to execute the extraction plan.**
-**IMPORTANT: Step 5 requires the plan from step4 - pass plan.get('plan') or the full plan result.**
-
-Always follow the step-by-step workflow: scrape → chunk/store → query → analyze → execute(if issuue debug and execute again)"""
+**IMPORTANT**: 
+- Work incrementally, verify small steps
+- If a tool returns data, USE IT, don't fetch it again
+- Use `plan_next_steps` to keep roadmap visible"""
         }]
     
     def execute(self, instruction: str, high_priority: bool = False) -> str:
@@ -147,6 +138,7 @@ Always follow the step-by-step workflow: scrape → chunk/store → query → an
             if not message.tool_calls:
                 print(f"✅ LLM completed processing")
                 return message.content or "No response"
+                      
             
             print(f"📞 LLM requested {len(message.tool_calls)} tool call(s)")
             
@@ -186,7 +178,57 @@ Always follow the step-by-step workflow: scrape → chunk/store → query → an
                             arguments["tree"] = None
                             arguments["tree_reference"] = "Use tree from step1 result data field"
                 
+                # Auto-inject full HTML for debug_page_structure and exec_python_code BEFORE execution
+                if tool_name in ["debug_page_structure", "exec_python_code"]:
+                    # Always inject cached HTML if we have it (prioritize cached over truncated)
+                    if hasattr(self, 'current_url_data') and self.current_url_data.get('url'):
+                        cached_url = self.current_url_data['url']
+                        if cached_url in self.full_html_cache:
+                            arguments["html_content"] = self.full_html_cache[cached_url]
+                            print(f"   🔄 Injecting full cached HTML ({len(arguments['html_content'])} chars)")
+                        else:
+                            print(f"   ⚠️  Warning: No cached HTML found for {cached_url[:50]}")
+                    elif "html_content" in arguments and len(arguments.get("html_content", "")) < 100000:
+                        print(f"   ⚠️  Warning: HTML may be truncated ({len(arguments.get('html_content', ''))} chars)")
+                    
+                    # Always inject URL from current URL data
+                    if "url" not in arguments and hasattr(self, 'current_url_data'):
+                        arguments["url"] = self.current_url_data.get("url", "")
+                        print(f"   🌐 Injecting URL: {arguments['url'][:60]}")
+                    
+                    # Auto-inject start_date and end_date if not provided
+                    if "start_date" not in arguments and hasattr(self, 'current_url_data'):
+                        arguments["start_date"] = self.current_url_data.get("start_date", "2020-01-01")
+                        arguments["end_date"] = self.current_url_data.get("end_date", "2030-12-31")
+                        print(f"   📅 Injecting date range: {arguments['start_date']} to {arguments['end_date']}")
+                
                 result = FileTools.execute_tool(tool_name, arguments)
+                
+                # Check for exit action
+                if result.get("action") == "exit":
+                    print(f"   🛑 Exit action detected: {result.get('reason')}")
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": json.dumps(result)
+                    })
+                    return f"Agent exited: {result.get('reason')}"
+                
+                # Store full HTML from browser_navigate AFTER execution
+                if tool_name == "browser_navigate" and result.get("success") and "content" in result:
+                    url = arguments.get("url", "")
+                    self.full_html_cache[url] = result["content"]
+                    print(f"   💾 Cached full HTML ({len(result['content'])} chars) for: {url[:50]}...")
+                
+                # Store URL data (including date range) for later use
+                if tool_name == "mongodb_get_pending_url" and result.get("success") and result.get("url"):
+                    self.current_url_data = {
+                        "url": result.get("url"),
+                        "url_id": result.get("url_id"),
+                        "start_date": result.get("start_date", "2020-01-01"),
+                        "end_date": result.get("end_date", "2030-12-31")
+                    }
+                    print(f"   💾 Stored URL data with date range: {self.current_url_data['start_date']} to {self.current_url_data['end_date']}")
                 
                 if result.get("success"):
                     print(f"   ✅ Tool '{tool_name}' completed successfully")
@@ -266,7 +308,9 @@ Always follow the step-by-step workflow: scrape → chunk/store → query → an
         
         if "content" in truncated and isinstance(truncated["content"], str):
             if len(truncated["content"]) > max_size:
-                truncated["content"] = truncated["content"][:max_size] + f"\n... [truncated {len(result.get('content', '')) - max_size} chars]"
+                truncated["content_truncated_for_history"] = True
+                truncated["content_length"] = len(result.get('content', ''))
+                truncated["content"] = truncated["content"][:max_size] + f"\n... [truncated {len(result.get('content', '')) - max_size} chars]\n\n⚠️ IMPORTANT: Don't use this truncated HTML! When calling exec_python_code, you must pass the FULL HTML from the 'content' field of THIS tool result, not from conversation history."
         
         if "html" in truncated and isinstance(truncated["html"], str):
             html_len = len(truncated["html"])
@@ -286,54 +330,26 @@ Always follow the step-by-step workflow: scrape → chunk/store → query → an
         """Reset conversation history."""
         self.messages = [{
             "role": "system",
-            "content": """You are a helpful assistant with access to file operations and web scraping tools.
+            "content": """You are an autonomous agent with access to file operations and advanced web scraping tools.
 
-**IMPORTANT: Always read input_tasks.json first**
-- When user asks to scrape or collect data, FIRST read agent/input/input_tasks.json
-- This file contains the URL and task details
-- Use read_file tool to read it: read_file("agent/input/input_tasks.json")
+**Your Goal:** Successfully extract meeting data from government websites using a Browser-First approach.
 
-**File Operations:**
-- Use read_file to read any file (especially input_tasks.json)
-- Use search_files to find files when path is unknown
-- Use check_compiler_error before running Python files
-- Use wait when code execution takes time
-- Use plan_next_steps to break down complex tasks
+**MANDATORY WORKFLOW:**
+1. **GET CONTEXT & PLAN**: 
+   - ALWAYS start by using `browser_navigate` or `collect_selectors` to see the site structure with CSS and media loaded.
+   - **REQUIRED**: Before any major action, state your **GOAL** and a **STEP-BY-STEP PLAN**.
+   - Use `plan_next_steps` to formalize your strategy.
+2. **BROWSER-FIRST ANALYSIS**: 
+   - Use `collect_selectors` to identify the site's structure, containers, and navigation requirements.
+   - This tool uses a full browser with CSS loaded to provide the best context.
+3. **STEP-BY-STEP EXECUTION**:
+   - STEP 1 (Analysis): Use `collect_selectors`. State your goal and plan first.
+   - STEP 2 (Scraping): Use `scrape_meetings` (or `step5_execute_extraction` if using generated code).
+4. **FALLBACK STRATEGY**: 
+   - If browser-based methods fail (bot detection, JS issues), pivot to `step1_scrape` for raw HTML analysis or manual selector discovery.
+5. **DETERMINISM**: Work step by step. Check for input files in `agent/input/input_tasks.json` first.
 
-**Web Scraping Workflow (Step-by-Step):**
-1. **step1_scrape**: Scrape HTML and tree structure from a URL
-   - Use this first to collect raw data from a website
-   - Returns HTML content and tree structure
-   
-2. **step2_chunk_store**: Extract meetings, chunk data, generate embeddings, store in Qdrant
-   - Use this after step1_scrape with the HTML content
-   - Extracts meetings, creates embeddings, stores in vector database
-   
-3. **step3_query**: Query stored meeting data using RAG
-   - Use this after step2_chunk_store to search and get answers
-   - Returns AI-generated answers based on stored data
-
-4. **step4_analyze_extraction_plan**: Analyze DOM and create extraction plan
-   - Analyzes tree structure to create extraction plan with selectors
-   - Returns plan JSON with container_selector and fields
-
-5. **step5_execute_extraction**: Execute extraction using Step 4 plan
-   - REQUIRED after step4 completes
-   - Generates extractor code, executes with self-healing, saves results
-
-**Workflow Example:**
-- User: "collect the dom store and show me the top few data"
-  1. Read input_tasks.json to get URL
-  2. Call step1_scrape(url from input_tasks.json)
-  3. Call step2_chunk_store(url, html from step1)
-  4. Call step3_query to show top meetings
-
-- User: "analyze and execute extraction"
-  1. Call step1_scrape(url) - get tree
-  2. Call step4_analyze_extraction_plan(url, tree) - create plan
-  3. Call step5_execute_extraction(url, plan from step4) - execute and save results
-
-Always follow the step-by-step workflow: read input → scrape → chunk/store → query → analyze → execute"""
+Always follow the loop: Analyze (Goal/Plan) -> Context (Browser) -> Extract -> Verify."""
         }]
 
 

@@ -216,7 +216,7 @@ Respond with this exact JSON structure:
             "date": {{
                 "selector": "time, .date, td:first-child",
                 "method": "text",
-                "regex": "\\\\d{{1,2}}/\\\\d{{1,2}}/\\\\d{{4}}|\\\\w+ \\\\d{{1,2}}, \\\\d{{4}}"
+                "regex": "\\\\d{{1,2}}/\\\\d{{1,2}}/\\\\d{{4}}|\\\\w+ \\\\d{{1,2}},? \\\\d{{4}}"
             }},
             "category_type": {{
                 "selector": "a",

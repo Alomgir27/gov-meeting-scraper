@@ -333,18 +333,49 @@ class FirecrawlScraper:
         try:
             return self._loop.run_until_complete(self._scrape_async(url, scroll, store_embeddings))
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            print(f"Browser scraping failed: {e}. Switching to HTTP fallback.")
+            return self._scrape_fallback(url)
+
+    def _scrape_fallback(self, url: str) -> Dict[str, Any]:
+        """Fallback using standard urllib if browser/playwright fails."""
+        print(f"Executing HTTP fallback for: {url}")
+        import urllib.request
+        import ssl
+        
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        }
+        
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=30) as response:
+                html = response.read().decode('utf-8', errors='ignore')
+            
+            tree = self._parse_html_to_tree(html)
+            
+            # Note: Embeddings not processed in fallback to keep it simple/fast
+            
+            return {"success": True, "data": tree, "html": html, "url": url, "method": "fallback"}
+        except Exception as e:
+            return {"success": False, "error": f"Fallback extraction failed: {str(e)}"}
 
     async def _scrape_async(self, url: str, scroll: bool = True, store_embeddings: bool = True) -> Dict[str, Any]:
         try:
             page = await self.browser_manager.new_page()
             
             await page.goto(url, wait_until='domcontentloaded', timeout=60000)
-            await page.wait_for_load_state("networkidle", timeout=30000)
+            try:
+                await page.wait_for_load_state("networkidle", timeout=10000)
+            except:
+                pass
 
             if scroll:
                 await self._scroll_to_bottom(page)
-                await page.wait_for_timeout(3000)
+                await page.wait_for_timeout(2000)
 
             html = await page.content()
             await page.close()
@@ -354,8 +385,8 @@ class FirecrawlScraper:
             if store_embeddings and self.embedder and self.qdrant_store:
                 self._store_tree_nodes(tree, url)
 
-            return {"success": True, "data": tree, "html": html, "url": url}
+            return {"success": True, "data": tree, "html": html, "url": url, "method": "browser"}
 
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            raise e
 

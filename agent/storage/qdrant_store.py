@@ -13,10 +13,30 @@ load_dotenv()
 
 
 class QdrantStore:
+    _client_instance = None
+
     def __init__(self, collection_name: str = "meetings", url: str = None, port: int = None):
-        url = url or os.getenv("QDRANT_URL", "localhost")
-        port = port or int(os.getenv("QDRANT_PORT", "6333"))
-        self.client = QdrantClient(url=url, port=port)
+        if QdrantStore._client_instance is None:
+            use_local = os.getenv("QDRANT_USE_LOCAL", "false").lower() == "true"
+            
+            if use_local:
+                storage_path = os.getenv("QDRANT_PATH", "./qdrant_storage")
+                # Ensure proper absolute path
+                if not os.path.isabs(storage_path):
+                    storage_path = os.path.join(os.getcwd(), storage_path)
+                
+                try:
+                    QdrantStore._client_instance = QdrantClient(path=storage_path)
+                except Exception as e:
+                    # If locked, fall back to in-memory mode
+                    print(f"⚠️  Qdrant storage locked, using in-memory mode")
+                    QdrantStore._client_instance = QdrantClient(location=":memory:")
+            else:
+                url = url or os.getenv("QDRANT_URL", "localhost")
+                port = port or int(os.getenv("QDRANT_PORT", "6333"))
+                QdrantStore._client_instance = QdrantClient(url=url, port=port)
+        
+        self.client = QdrantStore._client_instance
         self.collection_name = collection_name
         self._ensure_collection()
 
@@ -24,9 +44,13 @@ class QdrantStore:
         try:
             self.client.get_collection(self.collection_name)
         except:
+            # Determine vector size based on provider
+            provider = os.getenv("LLM_PROVIDER", "gemini").lower()
+            vector_size = 1536 if provider == "openai" else 768
+            
             self.client.create_collection(
                 collection_name=self.collection_name,
-                vectors_config=VectorParams(size=1536, distance=Distance.COSINE),
+                vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
             )
 
     def store_meeting(self, meeting: Meeting, embedding: List[float]) -> str:

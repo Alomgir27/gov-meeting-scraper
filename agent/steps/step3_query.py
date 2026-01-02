@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from agent.retrieval.rag_query import RAGQuery
 from agent.storage.qdrant_store import QdrantStore
 from agent.logger import Logger
-from openai import OpenAI
+from agent.llm_provider import get_llm_client
 import os
 from dotenv import load_dotenv
 
@@ -19,10 +19,7 @@ class Step3Query:
         self.logger = Logger("Step3Query")
         self.qdrant_store = QdrantStore()
         self.rag_query = RAGQuery(self.qdrant_store)
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise ValueError("OPENAI_API_KEY not found in environment")
-        self.client = OpenAI(api_key=api_key)
+        self.client = get_llm_client()  # ✅ Use unified LLM client
 
     def _is_meeting_related(self, value: str) -> bool:
         if not value:
@@ -62,8 +59,18 @@ Generate 5-10 relevant keywords that would help find:
 Return ONLY a space-separated list of keywords, nothing else. Focus on terms that would appear in meeting data."""
 
         try:
+            provider = os.environ.get("LLM_PROVIDER", "anthropic").lower()
+            
+            # ✅ Use correct model for each provider
+            if provider == "openai":
+                model = "gpt-4o"
+            elif provider == "anthropic":
+                model = "claude-sonnet-4-20250514"
+            else:  # gemini
+                model = "gemini-2.0-flash-exp"
+            
             response = self.client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=model,
                 messages=[
                     {"role": "system", "content": "You are a search optimization expert. Generate concise, relevant keywords for meeting data searches."},
                     {"role": "user", "content": prompt}
